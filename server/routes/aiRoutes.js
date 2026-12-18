@@ -449,37 +449,44 @@ router.delete('/plans/:id', requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/ai/coach-chat (Protected)
+// POST /api/ai/coach-chat (Protected with multi-model fallback)
 router.post('/coach-chat', requireAuth, async (req, res) => {
+  const { message, activePlan, history } = req.body;
+  const models = ['gemini-3.5-flash-lite', 'gemini-3-flash'];
+
+  const planContext = activePlan
+    ? `User's Active Plan: Goal=${activePlan.goal}, Level=${activePlan.level}, Diet=${activePlan.dietPreference}, Target=${activePlan.planData?.dailyCalories} kcal.`
+    : 'User has not generated a plan yet.';
+
+  const recentHistory = Array.isArray(history)
+    ? history
+        .slice(-6)
+        .map((m) => `${m.role === 'user' ? 'User' : 'Coach'}: ${m.text}`)
+        .join('\n')
+    : '';
+
+  const fullPrompt = `${planContext}\n\nRecent Conversation:\n${recentHistory}\n\nUser: ${message}`;
+
   try {
     const ai = getAI();
-    const { message, activePlan, history } = req.body;
-
-    const planContext = activePlan
-      ? `User's Active Plan: Goal=${activePlan.goal}, Level=${activePlan.level}, Diet=${activePlan.dietPreference}, Target=${activePlan.planData?.dailyCalories} kcal.`
-      : 'User has not generated a plan yet.';
-
-    const recentHistory = Array.isArray(history)
-      ? history
-          .slice(-6)
-          .map((m) => `${m.role === 'user' ? 'User' : 'Coach'}: ${m.text}`)
-          .join('\n')
-      : '';
-
-    const fullPrompt = `${planContext}\n\nRecent Conversation:\n${recentHistory}\n\nUser: ${message}`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: fullPrompt,
-      config: {
-        maxOutputTokens: 600,
-        httpOptions: { timeout: 10000 },
-        systemInstruction:
-          'You are EliteFit AI Coach, a concise, motivating certified strength and nutrition coach. Reference the user active plan when relevant. Keep answers practical, safe, and easy to read on mobile screens.',
-      },
-    });
-
-    res.json({ reply: response.text });
+    for (const model of models) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: fullPrompt,
+          config: {
+            maxOutputTokens: 600,
+            httpOptions: { timeout: 15000 },
+            systemInstruction:
+              'You are EliteFit AI Coach, a concise, motivating certified strength and nutrition coach. Reference the user active plan when relevant. Keep answers practical, safe, and easy to read on mobile screens.',
+          },
+        });
+        return res.json({ reply: response.text });
+      } catch (err) {
+        console.warn(`Coach model ${model} failed:`, err.message);
+      }
+    }
+    throw new Error('All Gemini models failed');
   } catch (error) {
     console.error('Gemini Chat Error:', error.message);
     res.status(500).json({ message: 'Coach unavailable right now' });
